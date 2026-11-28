@@ -1,4 +1,6 @@
 #!/usr/bin/env swift
+// Recompile after every edit so Ctrl+R uses the updated executable:
+// swiftc -O jp-ocr.swift -o jp-ocr
 import AppKit
 import ApplicationServices
 import Darwin
@@ -9,9 +11,20 @@ struct OCRFailure: Error, CustomStringConvertible {
     init(_ message: String) { description = message }
 }
 
+func recognizeText(in url: URL) async throws -> String {
+    var request = RecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = [Locale.Language(identifier: "ja-JP"),
+                                    Locale.Language(identifier: "en-US")]
+    request.automaticallyDetectsLanguage = true
+    request.usesLanguageCorrection = true
+    let observations = try await request.perform(on: url)
+    let text = observations.compactMap { $0.topCandidates(1).first?.string }
+        .joined(separator: "\n")
+    return text
+}
+
 func japaneseText(in url: URL) throws -> String {
-    // Vision's newer API is asynchronous. Run it off the main thread so AppKit
-    // can still build and run the preview on the script's original main thread.
     final class Reply: @unchecked Sendable {
         var result: Result<String, Error>?
     }
@@ -19,16 +32,7 @@ func japaneseText(in url: URL) throws -> String {
     let finished = DispatchSemaphore(value: 0)
     Task.detached {
         do {
-            var request = RecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.recognitionLanguages = [Locale.Language(identifier: "ja-JP"),
-                                            Locale.Language(identifier: "en-US")]
-            request.automaticallyDetectsLanguage = true
-            request.usesLanguageCorrection = true
-            let observations = try await request.perform(on: url)
-            let text = observations.compactMap { $0.topCandidates(1).first?.string }
-                .joined(separator: "\n")
-            reply.result = .success(text)
+            reply.result = .success(try await recognizeText(in: url))
         } catch {
             reply.result = .failure(error)
         }
@@ -171,7 +175,7 @@ final class PreviewActions: NSObject {
     @objc func copyToCard(_ sender: Any?) { NSApp.stopModal(withCode: NSApplication.ModalResponse(rawValue: 1002)) }
     @objc func cancel(_ sender: Any?) { NSApp.stopModal(withCode: .cancel) }
 }
-func preview(image: NSImage, text: String) {
+func preview(image: NSImage, source: URL) {
     activate()
     let actions = PreviewActions()
     let visible = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1024, height: 768)
@@ -203,7 +207,6 @@ func preview(image: NSImage, text: String) {
     let editor = NSTextView(frame: scroll.contentView.bounds)
     editor.isRichText = false
     editor.font = NSFont.systemFont(ofSize: 20)
-    editor.string = text
     editor.isVerticallyResizable = true
     editor.isHorizontallyResizable = false
     editor.autoresizingMask = [.width]
@@ -211,6 +214,15 @@ func preview(image: NSImage, text: String) {
     editor.textContainerInset = NSSize(width: 10, height: 10)
     scroll.documentView = editor
     content.addSubview(scroll)
+    scroll.isHidden = true
+
+    let spinner = NSProgressIndicator(frame: NSRect(x: padding, y: footer + 2, width: 16, height: 16))
+    spinner.style = .spinning
+    spinner.controlSize = .small
+    content.addSubview(spinner)
+    let status = NSTextField(wrappingLabelWithString: "OCRing...")
+    status.frame = NSRect(x: padding + 24, y: footer, width: width - 24, height: 20)
+    content.addSubview(status)
     let copy = NSButton(title: "Copy", target: actions, action: #selector(PreviewActions.copyText(_:)))
     copy.bezelStyle = .rounded
     copy.keyEquivalent = "\r"
@@ -228,6 +240,37 @@ func preview(image: NSImage, text: String) {
     panel.defaultButtonCell = copy.cell as? NSButtonCell
     panel.initialFirstResponder = editor
     panel.center()
+    copy.isEnabled = false
+    card.isEnabled = false
+    spinner.startAnimation(nil)
+    let recognition = Task.detached {
+        let result: Result<String, Error>
+        do {
+            result = .success(try await recognizeText(in: source))
+        } catch {
+            result = .failure(error)
+        }
+        guard !Task.isCancelled else { return }
+        RunLoop.main.perform(inModes: [.modalPanel, .default]) {
+            guard panel.isVisible else { return }
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            switch result {
+            case .success(let text):
+                status.isHidden = true
+                editor.string = text
+                scroll.isHidden = false
+                copy.isEnabled = true
+                card.isEnabled = true
+                panel.makeFirstResponder(editor)
+            case .failure(let error):
+                fputs("Japanese OCR: \(error)\n", stderr)
+                status.stringValue = "OCR couldn’t finish. \(error)"
+                status.frame = scroll.frame
+            }
+        }
+    }
+    defer { recognition.cancel() }
     while true {
         panel.makeKeyAndOrderFront(nil)
         let result = NSApp.runModal(for: panel)
@@ -296,8 +339,7 @@ func main() throws {
     guard let image = NSImage(contentsOf: source), image.size.width > 0, image.size.height > 0 else {
         throw OCRFailure("Could not read the screenshot")
     }
-    let text = try japaneseText(in: source)
-    preview(image: image, text: text)
+    preview(image: image, source: source)
 }
 
 do {

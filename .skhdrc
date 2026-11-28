@@ -1,5 +1,5 @@
 ctrl - a : ~/Code/japanese-tools/.venv/bin/python /Users/b0sh/Code/japanese-tools/anki-screenshot.py
-ctrl - r : ~/Code/japanese-tools/jp-ocr.swift >> /tmp/jp-ocr.log 2>&1
+ctrl - r : ~/Code/japanese-tools/jp-ocr >> /tmp/jp-ocr.log 2>&1
 ctrl - g : ~/Code/japanese-tools/anki-audio.swift >> /tmp/anki-audio.log 2>&1
 
 # ctrl - g [
