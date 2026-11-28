@@ -73,7 +73,12 @@ final class Bridge {
             app.runShellCommand('/usr/bin/printf %s ' + app.shellEscapeArgument(JSON.stringify(response)) + ' > ' + app.shellEscapeArgument(\(try json(reply.path + ".tmp"))) + ' && /bin/mv ' + app.shellEscapeArgument(\(try json(reply.path + ".tmp"))) + ' ' + app.shellEscapeArgument(\(try json(reply.path))));
             """
         try source.write(to: command, atomically: true, encoding: .utf8)
-        try run("/usr/bin/open", ["-g", "-b", "com.rogueamoeba.audiohijack", command.path])
+        let bundleID = "com.rogueamoeba.audiohijack"
+        var openArguments = ["-g"]
+        if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty {
+            openArguments.append("-j")
+        }
+        try run("/usr/bin/open", openArguments + ["-b", bundleID, command.path])
         let deadline = Date().addingTimeInterval(10)
         while !fm.fileExists(atPath: reply.path) {
             guard Date() < deadline else {
